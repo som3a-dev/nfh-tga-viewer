@@ -14,3 +14,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_executable(nfh-tga-viewer src/viewer.cpp)
 
 target_link_libraries(nfh-tga-viewer PRIVATE SDL3::SDL3)
+target_compile_definitions(nfh-tga-viewer PRIVATE
+    ROOT_DIR="${CMAKE_SOURCE_DIR}/"
+)
