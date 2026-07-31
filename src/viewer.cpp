@@ -33,13 +33,11 @@ int crt_alloc_hook(int allocType, void* userData, size_t size,
                    int blockType, long requestNumber,
                    const unsigned char* filename, int lineNumber)
 {
-    // Ignore internal CRT allocations to prevent infinite loops / noise
     if (blockType == _CRT_BLOCK)
     {
         return 1;
     }
 
-    // Print the allocation events in real-time
     switch (allocType)
     {
     case _HOOK_ALLOC:
@@ -50,7 +48,6 @@ int crt_alloc_hook(int allocType, void* userData, size_t size,
         break;
 
     case _HOOK_FREE:
-        //        printf("[FREE]  Pointer Address: %p\n", userData);
         break;
 
     case _HOOK_REALLOC:
