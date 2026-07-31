@@ -3,28 +3,88 @@
 #include <malloc.h>
 #include <stdbool.h>
 #include <stdio.h>
+#define _CRTDBG_MAP_ALLOC
+#include <crtdbg.h>
+#include <stdlib.h>
+
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
+#include <imgui_impl_sdlrenderer3.h>
 
 static SDL_Window* window = nullptr;
 static SDL_Renderer* renderer = nullptr;
 
+static SDL_Texture* image = nullptr;
+
+static char pending_image_path[256] = {0};
+static SDL_AtomicInt pending_image = {0};
+
 static bool running = true;
 
-static int window_width = 800;
-static int window_height = 800;
+static int window_width = 500;
+static int window_height = 500;
 
 static SDL_Texture* load_tga(const char* path);
+static void SDLCALL dialog_file_callback(void* userdata,
+                                         const char* const* filelist,
+                                         int filter);
+
+int crt_alloc_hook(int allocType, void* userData, size_t size,
+                   int blockType, long requestNumber,
+                   const unsigned char* filename, int lineNumber)
+{
+    // Ignore internal CRT allocations to prevent infinite loops / noise
+    if (blockType == _CRT_BLOCK)
+    {
+        return 1;
+    }
+
+    // Print the allocation events in real-time
+    switch (allocType)
+    {
+    case _HOOK_ALLOC:
+        printf("[ALLOC] #%ld | Size: %zu bytes", requestNumber, size);
+        if (filename)
+            printf(" | File: %s:%d", filename, lineNumber);
+        printf("\n");
+        break;
+
+    case _HOOK_FREE:
+        //        printf("[FREE]  Pointer Address: %p\n", userData);
+        break;
+
+    case _HOOK_REALLOC:
+        printf("[REALLOC] #%ld | New Size: %zu bytes\n", requestNumber,
+               size);
+        break;
+    }
+
+    return 1;
+}
 
 int main(int argc, char* argv[])
 {
+    _CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF);
+    _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDOUT);
+
+    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDOUT);
+
+    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDOUT);
+
+    //    _CrtSetAllocHook(crt_alloc_hook);
+
     if (SDL_Init(SDL_INIT_VIDEO) == false)
     {
         SDL_Log("SDL init error: %s\n", SDL_GetError());
         return -1;
     }
 
-    window =
-        SDL_CreateWindow("nfh-tga-viewer | by som3a-dev", window_width,
-                         window_height, SDL_WINDOW_OPENGL);
+    window = SDL_CreateWindow("nfh-tga-viewer | by som3a-dev",
+                              window_width, window_height,
+                              SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
     if (window == nullptr)
     {
         SDL_Log("Window creation error: %s\n", SDL_GetError());
@@ -37,13 +97,38 @@ int main(int argc, char* argv[])
         SDL_Log("Renderer creation error: %s\n", SDL_GetError());
         return -1;
     }
-    SDL_Texture* house_tex = load_tga(ROOT_DIR "house15.tga");
-    SDL_SetTextureBlendMode(house_tex, SDL_BLENDMODE_BLEND);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+
+    ImGui::StyleColorsDark();
+
+    ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+    ImGui_ImplSDLRenderer3_Init(renderer);
+
+    SDL_SetTextureBlendMode(image, SDL_BLENDMODE_BLEND);
     SDL_Event e;
+
     while (running)
     {
+        if (SDL_GetAtomicInt(&pending_image) == 1)
+        {
+            if (image)
+            {
+                SDL_DestroyTexture(image);
+                image = nullptr;
+            }
+
+            image = load_tga(pending_image_path);
+            SDL_SetAtomicInt(&pending_image, 0); // Reset the flag
+        }
+
         while (SDL_PollEvent(&e))
         {
+            ImGui_ImplSDL3_ProcessEvent(&e);
+
             switch (e.type)
             {
             case SDL_EVENT_QUIT: {
@@ -57,11 +142,31 @@ int main(int argc, char* argv[])
             }
         }
 
+        ImGui_ImplSDLRenderer3_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
+        ImGui::NewFrame();
+
+        ImGui::Begin("Options");
+        if (ImGui::Button("Open file"))
+        {
+            //            char* wkdir = SDL_GetCurrentDirectory();
+            SDL_ShowOpenFileDialog(dialog_file_callback, nullptr,
+                                   window, nullptr, 0, nullptr, false);
+            //            SDL_free(wkdir);
+        }
+        if (ImGui::Button("Close app"))
+        {
+            running = false;
+        }
+        ImGui::End();
+
+        ImGui::Render();
+
         SDL_SetRenderDrawColor(renderer, 230, 230, 230, 255);
         SDL_RenderClear(renderer);
 
         SDL_FRect src = {0};
-        SDL_GetTextureSize(house_tex, &(src.w), &(src.h));
+        SDL_GetTextureSize(image, &(src.w), &(src.h));
         src.w *= 1;
         src.h *= 1;
 
@@ -75,16 +180,73 @@ int main(int argc, char* argv[])
         {
             dst.h = window_height;
         }
-        SDL_RenderTexture(renderer, house_tex, &src, &dst);
+
+        if (image)
+        {
+            SDL_RenderTexture(renderer, image, &src, &dst);
+        }
+
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(),
+                                              renderer);
+
         SDL_RenderPresent(renderer);
     }
 
-    SDL_DestroyTexture(house_tex);
+    ImGui_ImplSDLRenderer3_Shutdown();
+    ImGui_ImplSDL3_Shutdown();
+    ImGui::DestroyContext();
+
+    SDL_DestroyTexture(image);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
 
     return 0;
+}
+
+static void SDLCALL dialog_file_callback(void* userdata,
+                                         const char* const* filelist,
+                                         int filter)
+{
+    if (!filelist)
+    {
+        SDL_Log("File dialog callback error, filelist is null");
+        return;
+    }
+
+    const char* file = filelist[0];
+    if (!file)
+    {
+        SDL_Log("No file selected\n");
+        return;
+    }
+
+    char ext[256] = {0};
+    for (int j = strlen(file) - 1; j >= 0; j--)
+    {
+        if (file[j] == '.')
+        {
+            break;
+        }
+        memmove(ext + 1, ext, strlen(ext));
+        ext[0] = file[j];
+    }
+
+    if (strcmp(ext, "tga") != 0)
+    {
+        SDL_Log("Can't open non .tga files");
+        return;
+    }
+
+    memset(pending_image_path, 0, sizeof(pending_image_path));
+    strncpy(pending_image_path, file, strlen(file));
+    SDL_SetAtomicInt(&pending_image, 1);
+    // if (image)
+    // {
+    //     SDL_DestroyTexture(image);
+    //     image = nullptr;
+    // }
+    // image = load_tga(file);
 }
 
 static const char* image_type_str(int type);
